@@ -11,6 +11,7 @@ begin
  if jsonb_typeof(next_data->k) is distinct from 'array' then raise exception 'Dados inválidos'; end if;
  end loop;
  if u.role='leader' then
+ if next_data->'vacLimits' is distinct from old.data->'vacLimits' then raise exception 'Somente administrador pode alterar limites de férias'; end if;
  if next_data->'vacations' is distinct from old.data->'vacations' then raise exception 'Somente administrador pode alterar férias'; end if;
  if next_data->'teams' is distinct from old.data->'teams' then raise exception 'Somente administrador pode alterar equipes'; end if;
  if next_data->'types' is distinct from old.data->'types' then raise exception 'Somente administrador'; end if;
