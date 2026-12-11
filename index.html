@@ -138,16 +138,197 @@ function absenceRanking(entries,month,team){
  list.forEach((r,i)=>r.rank=i&&list[i-1].total===r.total?list[i-1].rank:i+1)
  return list
 }
-function setupAbsenceTabs(root,today){
+
+function absenceStats(m,today){
+ const logs=db.logs.filter(l=>!l.voided&&isAbsence(l.type)&&dateKey(l))
+ const month=logs.filter(l=>dateKey(l).startsWith(m+'-'))
+ const people=activePeople(),rank=absenceRanking(month,m,''),ids=new Set(month.map(l=>l.id))
+ const clean=people.filter(p=>!ids.has(p.id)).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'))
+ const pct=(n,d)=>d?(100*n/d).toLocaleString('pt-BR',{maximumFractionDigits:2})+'%':'—'
+ const days=new Map()
+ for(const l of month){
+  const d=dateKey(l)
+  if(!days.has(d))days.set(d,new Set())
+  days.get(d).add(l.id)
+ }
+ const teams=[...new Set(people.map(p=>p.team||'Sem equipe'))].map(team=>{
+  const ps=people.filter(p=>(p.team||'Sem equipe')===team),set=new Set(ps.map(p=>p.id)),n=ps.filter(p=>ids.has(p.id)).length
+  return [team,ps.length,n,month.filter(l=>set.has(l.id)).length,pct(n,ps.length)]
+ }).sort((a,b)=>b[2]/b[1]-a[2]/a[1]||b[3]-a[3])
+ const series=Array.from({length:12},(_,i)=>{
+  const key=new Date(Date.UTC(+m.slice(0,4),+m.slice(5)-12+i,1)).toISOString().slice(0,7)
+  return [key,logs.filter(l=>dateKey(l).startsWith(key+'-')).length]
+ })
+ const delta=month.length-series[10][1],sum=k=>rank.reduce((n,r)=>n+r[k],0)
+ const daily=[...days].reduce((n,[d,set])=>n+set.size,0)
+ const metrics=[['Ativos hoje',people.length],['Faltantes hoje',new Set(logs.filter(l=>dateKey(l)===today).map(l=>l.id)).size],['Faltas no mês',month.length],['Justificadas',sum('just')],['Injustificadas',sum('unjust')],['Ativos com falta',pct(people.length-clean.length,people.length)],['Ativos sem falta',clean.length],['Faltas no ano',logs.filter(l=>dateKey(l).startsWith(m.slice(0,4)+'-')).length],['Variação sobre o mês anterior',signed(delta)],['Maior índice por equipe',teams[0]?.[2]?teams.filter(t=>t[2]/t[1]===teams[0][2]/teams[0][1]).map(t=>t[0]+' · '+t[4]).join(', '):'—']]
+ if(sum('other'))metrics.push(['Sem classificação',sum('other')])
+ const alerts=rank.filter(r=>r.total>=2)
+ const table=[['Posição','RE','Nome','Equipe','Total','Justificadas','Injustificadas','Outras'],...rank.map(r=>[r.rank,r.p.id,r.p.name,[...r.teams].join(', '),r.total,r.just,r.unjust,r.other])]
+ return {days,daily,metrics,series,pct,alerts,teams,sheets:{
+ 'Resumo':[['Indicador',m],...metrics,['Dias de ausência',daily]],'Ranking':table,
+ 'Equipes atuais':[['Líder / equipe','Ativos','Com falta','Faltas','% com falta'],...teams],
+ 'Reincidência':[table[0],...table.slice(1).filter(r=>r[4]>=2)],
+ 'Sem faltas':[['RE','Nome','Equipe atual'],...clean.map(p=>[p.id,p.name,p.team])],
+ 'Calendário':[['Data','Faltantes'],...[...days].sort(([a],[b])=>a.localeCompare(b)).map(([d,set])=>[d,set.size])],
+ 'Evolução':[['Mês','Faltas'],...series]}}
+}
+function afTable([head,...rows]){
+ return '<div class="scroll"><table><thead><tr>'+head.map(v=>'<th>'+esc(v)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+(rows.length?'':'<p>Nenhum registro no período.</p>')
+}
+async function afExport(sheets,m,pdf){
+ if(pdf){
+  const w=window.open('','_blank')
+  if(!w)return alert('Permita abrir a janela de impressão.')
+  w.opener=null
+  w.document.write('<!doctype html><meta charset="utf-8"><title>Faltas '+esc(m)+'</title><style>body{font:12px Arial;color:#12335a}table{border-collapse:collapse;width:100%}th,td{padding:6px;border-bottom:1px solid #bbb;text-align:left}h2{break-after:avoid}tr{break-inside:avoid}@page{size:A4 landscape;margin:12mm}</style><h1>Score Colaborador · Faltas · '+esc(m)+'</h1><p>Equipes e lista sem faltas usam o cadastro ativo atual. O ranking usa a equipe do lançamento.</p>'+Object.entries(sheets).map(([k,v])=>'<h2>'+esc(k)+'</h2>'+afTable(v)).join(''))
+  w.document.close();w.focus();w.print();return
+ }
+ try{
+  if(!window.XLSX)await new Promise((ok,fail)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';s.onload=ok;s.onerror=fail;document.head.append(s)})
+  const X=window.XLSX,b=X.utils.book_new()
+  for(const [k,rows] of Object.entries(sheets)){
+   const ws=X.utils.aoa_to_sheet(rows)
+   ws['!cols']=rows[0].map((_,i)=>({wch:Math.min(60,Math.max(12,...rows.map(r=>String(r[i]??'').length+3)))}))
+   X.utils.book_append_sheet(b,ws,k)
+  }
+  X.writeFile(b,'faltas-'+m+'.xlsx')
+ }catch{alert('Falha ao exportar Excel. Confira a conexão.')}
+}
+function afInsights(root,today){
+ const pages=[['overview','Dashboard'],['calendar','Calendário'],['leaders','Ranking por líder'],['alerts','Reincidência'],['perfect','Sem faltas']]
+ const groups=pages.map(([id,label])=>{
+  const node=document.createElement('section')
+  node.innerHTML='<h3>'+label+'</h3><label>Mês de referência<input type="month" value="'+today.slice(0,7)+'" max="'+today.slice(0,7)+'"></label><div></div>'
+  root.append(node)
+  return {id,label,nodes:[node]}
+ })
+ const fields=groups.map(g=>g.nodes[0].querySelector('input'))
+ const bodies=groups.map(g=>g.nodes[0].lastElementChild)
+ function draw(m){
+  if(!/^\d{4}-\d{2}$/.test(m)||m>today.slice(0,7)){fields.forEach(f=>f.value=fields[0].dataset.last||today.slice(0,7));return}
+  fields.forEach(f=>{f.value=m;f.dataset.last=m})
+  const a=absenceStats(m,today),max=Math.max(1,...a.series.map(r=>r[1]))
+  bodies[0].innerHTML='<div class="cards">'+a.metrics.map(([k,v])=>'<div class="card"><small>'+esc(k)+'</small><h3>'+esc(v)+'</h3></div>').join('')+'</div><div class="card"><b>'+a.alerts.length+' com 2 ou mais faltas · '+a.alerts.filter(r=>r.total>=3).length+' com 3 ou mais</b> <button id="afAlerts">Ver reincidência</button></div>'+
+  '<section class="card"><h3>Absenteísmo por dias</h3><p>'+a.daily+' dias de ausência no mês. Cada pessoa conta uma vez por dia.</p><label>Total de dias previstos de todos os colaboradores no período<input type="number" id="afExpected" min="1" step="1" placeholder="Ex. 100 pessoas × 22 dias = 2200"></label><strong id="afRate"></strong><p>Use o mesmo período das faltas. O valor informado vale só para esta consulta.</p></section>'+
+  '<section class="card"><h3>Evolução das faltas · 12 meses</h3>'+a.series.map(([d,n])=>'<div style="display:grid;grid-template-columns:72px 1fr 42px;gap:8px;align-items:center;margin:8px 0"><small>'+d.slice(5)+'/'+d.slice(0,4)+'</small><div style="background:#94a3b833;border-radius:5px"><div style="background:#3584da;height:12px;border-radius:5px;width:'+n/max*100+'%"></div></div><b>'+n+'</b></div>').join('')+'<small>Meses sem lançamentos aparecem com zero. O mês em andamento é parcial.</small></section><button id="afPdf">Imprimir / Salvar PDF</button> <button id="afExcel">Exportar Excel</button>'
+  $('#afAlerts').onclick=()=>root._showSection('alerts')
+  const base=a.sheets.Resumo.slice()
+  $('#afExpected').oninput=e=>{
+   const n=Number(e.target.value),ok=Number.isInteger(n)&&n>=Math.max(1,a.daily)
+   $('#afRate').textContent=ok?'Absenteísmo · '+a.pct(a.daily,n):'Informe o total de dias previstos, igual ou superior às ausências.'
+   a.sheets.Resumo=ok?[...base,['Dias previstos',n],['Absenteísmo',a.pct(a.daily,n)]]:base
+  }
+  $('#afPdf').onclick=()=>afExport(a.sheets,m,true)
+  $('#afExcel').onclick=()=>afExport(a.sheets,m,false)
+  const year=+m.slice(0,4),mo=+m.slice(5),offset=new Date(year,mo-1,1).getDay(),count=new Date(year,mo,0).getDate()
+  bodies[1].innerHTML='<p>Faltantes por dia. Selecione uma data para ver os nomes.</p><div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center">'+['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'].map(d=>'<small>'+d+'</small>').join('')+'<span></span>'.repeat(offset)+Array.from({length:count},(_,i)=>{
+   const d=m+'-'+String(i+1).padStart(2,'0'),n=a.days.get(d)?.size||0
+   return '<button data-day="'+d+'" style="padding:8px 0;min-width:0;'+(n?'border:2px solid #3986dd':'opacity:.7')+'" '+(!n?'disabled':'')+'>'+ (i+1)+'<br><b>'+(n||'–')+'</b></button>'
+  }).join('')+'</div><div id="afDay"></div>'
+  bodies[1].querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{const d=b.dataset.day;$('#afDay').innerHTML='<h3>'+d.split('-').reverse().join('/')+'</h3>'+afTable([['RE','Colaborador'],...[...a.days.get(d)].map(id=>[id,db.people.find(p=>p.id===id)?.name||'Sem cadastro'])])})
+  bodies[2].innerHTML='<p>Ordem pelo percentual de ativos com falta. Usa a equipe atual de cada colaborador.</p>'+afTable(a.sheets['Equipes atuais'])
+  bodies[3].innerHTML='<p>Duas faltas ou mais no mês, incluindo as justificadas.</p>'+afTable(a.sheets['Reincidência'])
+  bodies[4].innerHTML='<p>Ativos atuais sem faltas registradas no mês. Confira admissões e afastamentos antes de conceder o bônus.</p>'+afTable(a.sheets['Sem faltas'])
+ }
+ fields.forEach(f=>f.onchange=()=>draw(f.value))
+ draw(today.slice(0,7))
+ return groups
+}
+
+function afBatch(root,today,criteria){
+ const node=document.createElement('section')
+ node.innerHTML='<form class="card"><h3>Registro coletivo</h3><label>Data<input id="abDate" type="date" required max="'+today+'" value="'+today+'"></label><label>Tipo<select required id="abType"><option value="">Selecione</option>'+criteria.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+' · '+t.points+' pts</option>').join('')+'</select></label><label>Equipe<select id="abTeam">'+$('#afTeam').innerHTML+'</select></label><label>Buscar nome ou RE<input type="search" id="abSearch"></label><div id="abList" style="max-height:310px;overflow:auto"></div><p id="abCount"></p><button class="primary">Registrar selecionados</button></form>'
+ root.append(node)
+ const selected=new Set(),ps=activePeople().sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'))
+ const count=()=>$('#abCount').textContent=selected.size+' selecionado(s), incluindo resultados ocultos pela busca'
+ function fill(){
+  const q=$('#abSearch').value.trim().toLowerCase(),team=$('#abTeam').value
+  $('#abList').innerHTML=ps.map((p,i)=>team&&team!==p.team||!(p.id+' '+p.name).toLowerCase().includes(q)?'':'<label style="display:block;padding:8px"><input type="checkbox" style="width:auto" data-person="'+i+'" '+(selected.has(p)?'checked':'')+'> '+esc(p.name)+' · '+esc(p.id)+' · '+esc(p.team)+'</label>').join('')||'Nenhum colaborador encontrado.'
+  count()
+ }
+ $('#abList').onchange=e=>{const p=ps[e.target.dataset.person];if(p){if(e.target.checked)selected.add(p);else selected.delete(p);count()}}
+ $('#abTeam').onchange=()=>{selected.clear();fill()}
+ $('#abSearch').oninput=fill;fill()
+ node.querySelector('form').onsubmit=async e=>{
+  e.preventDefault()
+  const day=$('#abDate').value,t=criteria[$('#abType').value]
+  if(busy||!day||day>today||!t)return
+  const fresh=[...selected].filter(p=>!db.logs.some(l=>!l.voided&&l.id===p.id&&dateKey(l)===day&&isAbsence(l.type)))
+  if(!fresh.length)return alert('Selecione colaboradores sem falta registrada nessa data.')
+  if(!confirm(t.name+' · '+day.split('-').reverse().join('/')+'\n'+fresh.length+' pessoa(s) · '+t.points+' pontos por pessoa\n'+(selected.size-fresh.length)+' duplicada(s) ignorada(s)\n'+fresh.map(p=>p.name+' ('+p.id+')').join(', ')))return
+  for(const p of fresh)db.logs.push({uid:crypto.randomUUID(),id:p.id,teamAtOccurrence:p.team||'',type:t.name,points:t.points,reason:'Registro coletivo',author:profile.name,date:new Date().toLocaleString('pt-BR'),occurredOn:day,createdAt:new Date().toISOString(),voided:false,evidence:null})
+  await save()
+  if(tab==='Faltas'&&$('#afMonth')){$('#afMonth').value=day.slice(0,7);$('#afMonth').oninput();root._showSection('history')}
+ }
+ return {id:'batch',label:'Registro coletivo',nodes:[node]}
+}
+async function afCrypt(bytes,pass,uid,decrypt=false){
+ const raw=new TextEncoder(),salt=decrypt?bytes.slice(0,16):crypto.getRandomValues(new Uint8Array(16)),iv=decrypt?bytes.slice(16,28):crypto.getRandomValues(new Uint8Array(12))
+ const base=await crypto.subtle.importKey('raw',raw.encode(pass),'PBKDF2',false,['deriveKey'])
+ const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+ const alg={name:'AES-GCM',iv,additionalData:raw.encode(uid)}
+ if(decrypt)return crypto.subtle.decrypt(alg,key,bytes.slice(28))
+ return new Blob([salt,iv,await crypto.subtle.encrypt(alg,key,bytes)],{type:'application/octet-stream'})
+}
+function afManage(l,criteria){
+ if(profile.role!=='admin'||busy||!l||l.voided)return
+ const dlg=document.createElement('dialog'),cert=l.absenceCertificate
+ dlg.style.cssText='width:min(450px,90vw);max-height:85vh;overflow:auto;border:1px solid #7592be;border-radius:15px;background:#f1f6ff;color:#142e54'
+ dlg.innerHTML='<h3>'+esc(db.people.find(p=>p.id===l.id)?.name||l.id)+' · '+esc(dateKey(l))+'</h3><p>'+esc(l.type)+' · '+signed(l.points)+' pts</p><form><label>Corrigir classificação<select id="acChoice" required><option value="">Escolha o novo tipo</option>'+criteria.map((t,i)=>t.name===l.type&&t.points===l.points?'':'<option value="'+i+'">'+esc(t.name)+' · '+t.points+' pts</option>').join('')+'</select></label><label>Motivo da correção<input id="acWhy" required maxlength="300"></label><button>Salvar correção</button></form>'+
+ (l.absenceChanges||[]).map(c=>'<p>'+esc(c.by+' · '+c.date+' · '+c.from+' → '+c.to+' · '+c.why)+'</p>').join('')+
+ (cert||l.type===criteria[0].name?'<hr><h3>Atestado protegido</h3><form id="acFileForm">'+(cert?'':'<label>PDF, JPG ou PNG até 5 MB<input type="file" required id="acFile" accept="application/pdf,image/png,image/jpeg"></label><p>Guarde a senha em local seguro. Sem ela não há recuperação do arquivo.</p>')+'<label>Senha do documento (mínimo 12 caracteres)<input type="password" autocomplete="off" id="acPass" required minlength="12"></label>'+(cert?'':'<label>Repita a senha<input type="password" autocomplete="off" id="acRepeat" required></label>')+'<button>'+(cert?'Baixar atestado':'Criptografar e anexar')+'</button></form>':'')+'<p role="status"></p><button type="button" id="acExit">Fechar</button>'
+ document.body.append(dlg);dlg.onclose=()=>dlg.remove();dlg.showModal()
+ $('#acExit').onclick=()=>dlg.close()
+ const commit=async()=>{const m=$('#afMonth')?.value;dlg.close();await save();if(tab==='Faltas'&&$('#afMonth')){$('#afMonth').value=m;$('#afMonth').oninput()}}
+ dlg.querySelector('form').onsubmit=async e=>{
+  e.preventDefault()
+  const t=criteria[$('#acChoice').value],why=$('#acWhy').value.trim()
+  if(!t||!why||busy||!db.logs.includes(l))return
+  if(!confirm('Alterar para '+t.name+'? Ajuste de '+signed(t.points-l.points)+' pontos e recálculo de bônus já lançado.'))return
+  ;(l.absenceChanges??=[]).push({by:profile.name,date:new Date().toLocaleString('pt-BR'),from:l.type,to:t.name,why,oldPoints:l.points,newPoints:t.points})
+  l.type=t.name;l.points=t.points;await commit()
+ }
+ if($('#acFileForm'))$('#acFileForm').onsubmit=async e=>{
+  e.preventDefault()
+  if(busy||!db.logs.includes(l))return
+  const pass=$('#acPass').value,status=dlg.querySelector('[role=status]'),bucket=client.storage.from('score-evidence')
+  const types={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}
+  const file=$('#acFile')?.files[0]
+  if(!cert&&(!file||!Object.hasOwn(types,file.type)||!file.size||file.size>5*1024*1024||pass!==$('#acRepeat').value)){status.textContent='Confira o arquivo, o tamanho e a confirmação da senha.';return}
+  dlg.inert=true;dlg.oncancel=e=>e.preventDefault();status.textContent='Processando…'
+  try{
+   if(cert){
+    const {data,error}=await bucket.download(cert.path)
+    if(error||!Object.hasOwn(types,cert.mime))throw Error()
+    const plain=await afCrypt(new Uint8Array(await data.arrayBuffer()),pass,l.uid,true)
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([plain],{type:cert.mime}));a.download='atestado-'+dateKey(l)+'.'+types[cert.mime];a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);dlg.close()
+   }else{
+    const {data:{session}}=await client.auth.getSession(),path=session.user.id+'/'+crypto.randomUUID()
+    const encrypted=await afCrypt(await file.arrayBuffer(),pass,l.uid)
+    const {error}=await bucket.upload(path,encrypted,{contentType:'application/octet-stream'})
+    if(error)throw Error()
+    l.absenceCertificate={path,mime:file.type};await commit()
+    if(!db.logs.some(x=>x.absenceCertificate?.path===path))await bucket.remove([path])
+   }
+  }catch{status.textContent=cert?'Falha ao abrir. Confira a senha e o acesso ao arquivo.':'Falha ao anexar. Verifique a conexão e as permissões de armazenamento.'}
+  finally{dlg.inert=false;dlg.oncancel=null}
+ }
+}
+
+function setupAbsenceTabs(root,today,criteria){
  const panel=document.createElement('section')
  panel.innerHTML='<h3>Ranking mensal de faltas</h3><div class="card noPrint" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:12px"><label>Mês<input type="month" id="arMonth" value="'+today.slice(0,7)+'"></label><label>Equipe<select id="arTeam">'+$('#afTeam').innerHTML+'</select></label><label>Nome ou RE<input id="arSearch" type="search"></label></div><div id="arBody"></div>'
  root.append(panel)
- splitPanels(root,'Faltas',[
+ const [overview,...analytics]=afInsights(root,today)
+ splitPanels(root,'Faltas',[overview,
   {id:'form',label:'Registrar falta',nodes:[$('#absenceForm')]},
+  afBatch(root,today,criteria),
   {id:'history',label:'Histórico',nodes:[$('#absenceHistory')]},
   {id:'ranking',label:'Ranking mensal',nodes:[panel]},
+  ...analytics,
   {id:'bonus',label:'Bônus de assiduidade',nodes:[$('#attendanceBox')]}
- ],'form')
+ ],'overview')
  const norm=v=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
  function draw(){
   const m=$('#arMonth').value,body=$('#arBody')
@@ -162,14 +343,14 @@ function setupAbsenceTabs(root,today){
  draw()
 }
 function absencePage(root){
- const today=new Date().toLocaleDateString('sv-SE')
+ const today=new Date().toLocaleDateString('sv-SE',{timeZone:'America/Cuiaba'})
  const criteria=[{name:'Falta justificada (atestado)',points:-5},{name:'Falta injustificada',points:-20}]
  const norm=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
  const matches=(p,q)=>norm(p.id+' '+p.name).includes(norm(q))
  const logs=()=>db.logs.filter(l=>!l.voided&&isAbsence(l.type))
  root.innerHTML='<h2>Faltas</h2><form class="card noPrint" id="absenceForm"><label>Buscar por nome ou RE<input id="afSearch"></label><label>Colaborador<select id="afPerson" required></select></label><label>Data da falta<input id="afDate" type="date" required max="'+today+'" value="'+today+'"></label><label>Tipo e impacto no score<select id="afType" required><option value="">Selecione o tipo</option>'+criteria.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+' · '+(t.points?signed(t.points)+' pontos':'sem desconto')+'</option>').join('')+'</select></label><label>Observação (opcional)<textarea maxlength="2000" id="afNote"></textarea></label><button class="primary">Salvar falta</button></form>'+
  '<section class="card" id="attendanceBox"><h3>Bônus mensal de assiduidade</h3><p>Sem faltas · +50 pontos<br>Uma única falta justificada · +20 pontos<br>Demais casos · 0 pontos</p><p>Os descontos por falta continuam valendo. O administrador aplica o bônus após o encerramento do mês.</p><label>Mês<input type="month" id="attendanceMonth"></label><label>Equipe<select id="attendanceTeam"><option value="">Todas</option>'+teamNames().map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label><div id="attendanceBody"></div></section><section id="absenceHistory"><h3>Histórico de faltas</h3><div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px"><label>Mês<input type="month" id="afMonth" value="'+today.slice(0,7)+'"></label><label>Nome ou RE<input id="afQuery" type="search"></label><label>Equipe<select id="afTeam"><option value="">Todas</option>'+[...new Set([...teamNames(),...logs().map(l=>l.teamAtOccurrence)])].filter(Boolean).map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label></div><div id="afResults"></div></section>'
- setupAbsenceTabs(root,today)
+ setupAbsenceTabs(root,today,criteria)
  attendancePanel()
  const fill=()=>$('#afPerson').innerHTML='<option value="">Selecione o colaborador</option>'+activePeople().filter(p=>matches(p,$('#afSearch').value)).map(p=>'<option value="'+esc(p.id)+'">'+esc(p.id+' — '+p.name+' · '+p.team)+'</option>').join('')
  fill()
@@ -177,7 +358,8 @@ function absencePage(root){
  function update(){
  const month=$('#afMonth').value,team=$('#afTeam').value,people=new Map(db.people.map(p=>[p.id,p]))
  const rows=logs().map(l=>{const p=people.get(l.id)||{id:l.id,name:'Sem cadastro'};return {l,p,d:dateKey(l),t:l.teamAtOccurrence||p.team||''}}).filter(r=>r.d.startsWith(month)&&(!team||team===r.t)&&matches(r.p,$('#afQuery').value)).sort((a,b)=>b.d.localeCompare(a.d))
- $('#afResults').innerHTML='<p><b>Registros de falta · '+rows.length+'</b> &nbsp; Colaboradores · '+new Set(rows.map(r=>r.l.id)).size+'</p>'+(rows.map(({l,p,d,t})=>'<article class="card" style="overflow-wrap:anywhere"><small>'+esc(d.split('-').reverse().join('/')||'Sem data')+' · '+esc(t)+'</small><h3>'+esc(p.name)+' · RE '+esc(l.id)+'</h3><b>'+esc(l.type)+' · '+signed(l.points)+' pts</b><p>'+esc(l.reason)+'</p><small>Registrado por '+esc(l.author)+'</small></article>').join('')||'<p>Nenhuma falta encontrada para os filtros selecionados.</p>')
+ $('#afResults').innerHTML='<p><b>Registros de falta · '+rows.length+'</b> &nbsp; Colaboradores · '+new Set(rows.map(r=>r.l.id)).size+'</p>'+(rows.map(({l,p,d,t},index)=>'<article class="card" style="overflow-wrap:anywhere"><small>'+esc(d.split('-').reverse().join('/')||'Sem data')+' · '+esc(t)+'</small><h3>'+esc(p.name)+' · RE '+esc(l.id)+'</h3><b>'+esc(l.type)+' · '+signed(l.points)+' pts</b><p>'+esc(l.reason)+'</p><small>Registrado por '+esc(l.author)+'</small>'+(profile.role==='admin'?'<div><button data-af-edit="'+index+'">Corrigir / Atestado'+(l.absenceCertificate?' anexado':'')+'</button></div>':'')+'</article>').join('')||'<p>Nenhuma falta encontrada para os filtros selecionados.</p>')
+  $('#afResults').querySelectorAll('[data-af-edit]').forEach(b=>b.onclick=()=>afManage(rows[+b.dataset.afEdit].l,criteria))
  }
  for(const id of ['afMonth','afQuery','afTeam'])$('#'+id).oninput=update
  update()
