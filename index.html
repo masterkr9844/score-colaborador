@@ -68,7 +68,7 @@ function isAbsence(name){
 }
 function absencePage(root){
  const today=new Date().toLocaleDateString('sv-SE')
- const criteria=['Falta justificada','Falta injustificada'].map(name=>({name,points:0})).concat(db.types.filter(t=>isAbsence(t.name)&&t.points<0))
+ const criteria=[{name:'Falta justificada (atestado)',points:-5},{name:'Falta injustificada',points:-20}]
  const norm=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
  const matches=(p,q)=>norm(p.id+' '+p.name).includes(norm(q))
  const logs=()=>db.logs.filter(l=>!l.voided&&isAbsence(l.type))
@@ -89,7 +89,7 @@ function absencePage(root){
  const p=activePeople().find(p=>String(p.id)===$('#afPerson').value),day=$('#afDate').value,t=criteria[$('#afType').value]
  if(!p||!t||!day||day>today||busy)return
  if(logs().some(l=>l.id===p.id&&dateKey(l)===day))return alert('Já existe uma falta nessa data. Confira o histórico.')
- if(t.points&&!confirm('Registrar falta para '+p.name+' com '+t.points+' pontos?'))return
+
  db.logs.push({uid:crypto.randomUUID(),id:p.id,evidence:null,teamAtOccurrence:p.team||'',type:t.name,points:t.points,reason:$('#afNote').value.trim()||'Sem observação',author:profile.name,date:new Date().toLocaleString('pt-BR'),occurredOn:day,createdAt:new Date().toISOString(),voided:false})
  await save()
  if(tab==='Faltas'&&$('#afMonth')){$('#afMonth').value=day.slice(0,7);$('#afMonth').oninput()}
