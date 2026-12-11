@@ -88,7 +88,7 @@ function attendancePanel(){
  const monthNow=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'America/Cuiaba'}).slice(0,7)
  const picker=$('#attendanceMonth')
  picker.value=attendanceReview?.month||monthNow()
- if(attendanceReview){$('#attendanceTeam').value=attendanceReview.team;$('#attendanceBox').open=true;attendanceReview=null}
+ if(attendanceReview){$('#attendanceTeam').value=attendanceReview.team;attendanceReview=null}
  function draw(){
   const m=picker.value
   if(!/^\d{4}-\d{2}$/.test(m)||m>monthNow()){box.textContent='Escolha o mês atual ou um mês encerrado.';return}
@@ -117,14 +117,59 @@ function attendancePanel(){
  draw()
 }
 
+
+function absenceRanking(entries,month,team){
+ const people=new Map(db.people.map(p=>[p.id,p])),groups=new Map()
+ for(const l of entries){
+  if(l.voided||!isAbsence(l.type)||!dateKey(l).startsWith(month+'-'))continue
+  const p=people.get(l.id)||{id:l.id,name:'Sem cadastro'}
+  const unit=l.teamAtOccurrence||p.team||'Sem equipe'
+  if(team&&team!==unit)continue
+  if(!groups.has(l.id))groups.set(l.id,{p,teams:new Set(),total:0,just:0,unjust:0,other:0})
+  const r=groups.get(l.id)
+  r.teams.add(unit)
+  r.total++
+  const name=l.type.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+  if(/\b(injustificadas?|nao justificadas?|sem atestado|sem justificativa)\b/.test(name))r.unjust++
+  else if(/\b(justificadas?|atestados?)\b/.test(name))r.just++
+  else r.other++
+ }
+ const list=[...groups.values()].sort((a,b)=>b.total-a.total||a.p.name.localeCompare(b.p.name,'pt-BR'))
+ list.forEach((r,i)=>r.rank=i&&list[i-1].total===r.total?list[i-1].rank:i+1)
+ return list
+}
+function setupAbsenceTabs(root,today){
+ const panel=document.createElement('section')
+ panel.innerHTML='<h3>Ranking mensal de faltas</h3><div class="card noPrint" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:12px"><label>Mês<input type="month" id="arMonth" value="'+today.slice(0,7)+'"></label><label>Equipe<select id="arTeam">'+$('#afTeam').innerHTML+'</select></label><label>Nome ou RE<input id="arSearch" type="search"></label></div><div id="arBody"></div>'
+ root.append(panel)
+ splitPanels(root,'Faltas',[
+  {id:'form',label:'Registrar falta',nodes:[$('#absenceForm')]},
+  {id:'history',label:'Histórico',nodes:[$('#absenceHistory')]},
+  {id:'ranking',label:'Ranking mensal',nodes:[panel]},
+  {id:'bonus',label:'Bônus de assiduidade',nodes:[$('#attendanceBox')]}
+ ],'form')
+ const norm=v=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
+ function draw(){
+  const m=$('#arMonth').value,body=$('#arBody')
+  if(!/^\d{4}-\d{2}$/.test(m)){body.textContent='Selecione um mês.';return}
+  const q=norm($('#arSearch').value)
+  const rows=absenceRanking(db.logs,m,$('#arTeam').value).filter(r=>norm(r.p.id+' '+r.p.name).includes(q))
+  if(!rows.length){body.innerHTML='<p class="card">Nenhuma falta encontrada para os filtros selecionados.</p>';return}
+  const sum=k=>rows.reduce((n,r)=>n+r[k],0),other=sum('other')
+  body.innerHTML='<p><b>'+m.slice(5)+'/'+m.slice(0,4)+'</b> · Total de faltas <b>'+sum('total')+'</b> · Colaboradores <b>'+rows.length+'</b></p><div class="scroll"><table><thead><tr><th>Posição</th><th>Colaborador</th><th>Total</th><th>Justificadas</th><th>Injustificadas</th>'+(other?'<th>Sem classificação</th>':'')+'<th>Equipe</th></tr></thead><tbody>'+rows.map(r=>'<tr><td><b>'+r.rank+'º</b></td><td>'+esc(r.p.name)+'<br><small>RE '+esc(r.p.id)+'</small></td><td><b>'+r.total+'</b></td><td>'+r.just+'</td><td>'+r.unjust+'</td>'+(other?'<td>'+r.other+'</td>':'')+'<td>'+esc([...r.teams].join(', '))+'</td></tr>').join('')+'</tbody></table></div><p class="muted">Quem tem mais faltas aparece primeiro. Empates mantêm a mesma posição. A busca preserva a posição no ranking.</p>'
+ }
+ for(const id of ['arMonth','arTeam','arSearch'])$('#'+id).oninput=draw
+ draw()
+}
 function absencePage(root){
  const today=new Date().toLocaleDateString('sv-SE')
  const criteria=[{name:'Falta justificada (atestado)',points:-5},{name:'Falta injustificada',points:-20}]
  const norm=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
  const matches=(p,q)=>norm(p.id+' '+p.name).includes(norm(q))
  const logs=()=>db.logs.filter(l=>!l.voided&&isAbsence(l.type))
- root.innerHTML='<h2>Faltas</h2><details class="card noPrint"><summary style="cursor:pointer;font-weight:bold">Registrar falta</summary><form id="absenceForm"><label>Buscar por nome ou RE<input id="afSearch"></label><label>Colaborador<select id="afPerson" required></select></label><label>Data da falta<input id="afDate" type="date" required max="'+today+'" value="'+today+'"></label><label>Tipo e impacto no score<select id="afType" required><option value="">Selecione o tipo</option>'+criteria.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+' · '+(t.points?signed(t.points)+' pontos':'sem desconto')+'</option>').join('')+'</select></label><label>Observação (opcional)<textarea maxlength="2000" id="afNote"></textarea></label><button class="primary">Salvar falta</button></form></details>'+
- '<details class="card" id="attendanceBox"><summary style="cursor:pointer;font-weight:bold">Bônus mensal de assiduidade</summary><p>Sem faltas · +50 pontos<br>Uma única falta justificada · +20 pontos<br>Demais casos · 0 pontos</p><p>Os descontos por falta continuam valendo. O administrador aplica o bônus após o encerramento do mês.</p><label>Mês<input type="month" id="attendanceMonth"></label><label>Equipe<select id="attendanceTeam"><option value="">Todas</option>'+teamNames().map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label><div id="attendanceBody"></div></details><h3>Histórico de faltas</h3><div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px"><label>Mês<input type="month" id="afMonth" value="'+today.slice(0,7)+'"></label><label>Nome ou RE<input id="afQuery" type="search"></label><label>Equipe<select id="afTeam"><option value="">Todas</option>'+[...new Set([...teamNames(),...logs().map(l=>l.teamAtOccurrence)])].filter(Boolean).map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label></div><div id="afResults"></div>'
+ root.innerHTML='<h2>Faltas</h2><form class="card noPrint" id="absenceForm"><label>Buscar por nome ou RE<input id="afSearch"></label><label>Colaborador<select id="afPerson" required></select></label><label>Data da falta<input id="afDate" type="date" required max="'+today+'" value="'+today+'"></label><label>Tipo e impacto no score<select id="afType" required><option value="">Selecione o tipo</option>'+criteria.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+' · '+(t.points?signed(t.points)+' pontos':'sem desconto')+'</option>').join('')+'</select></label><label>Observação (opcional)<textarea maxlength="2000" id="afNote"></textarea></label><button class="primary">Salvar falta</button></form>'+
+ '<section class="card" id="attendanceBox"><h3>Bônus mensal de assiduidade</h3><p>Sem faltas · +50 pontos<br>Uma única falta justificada · +20 pontos<br>Demais casos · 0 pontos</p><p>Os descontos por falta continuam valendo. O administrador aplica o bônus após o encerramento do mês.</p><label>Mês<input type="month" id="attendanceMonth"></label><label>Equipe<select id="attendanceTeam"><option value="">Todas</option>'+teamNames().map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label><div id="attendanceBody"></div></section><section id="absenceHistory"><h3>Histórico de faltas</h3><div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px"><label>Mês<input type="month" id="afMonth" value="'+today.slice(0,7)+'"></label><label>Nome ou RE<input id="afQuery" type="search"></label><label>Equipe<select id="afTeam"><option value="">Todas</option>'+[...new Set([...teamNames(),...logs().map(l=>l.teamAtOccurrence)])].filter(Boolean).map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label></div><div id="afResults"></div></section>'
+ setupAbsenceTabs(root,today)
  attendancePanel()
  const fill=()=>$('#afPerson').innerHTML='<option value="">Selecione o colaborador</option>'+activePeople().filter(p=>matches(p,$('#afSearch').value)).map(p=>'<option value="'+esc(p.id)+'">'+esc(p.id+' — '+p.name+' · '+p.team)+'</option>').join('')
  fill()
@@ -144,7 +189,7 @@ function absencePage(root){
 
  db.logs.push({uid:crypto.randomUUID(),id:p.id,evidence:null,teamAtOccurrence:p.team||'',type:t.name,points:t.points,reason:$('#afNote').value.trim()||'Sem observação',author:profile.name,date:new Date().toLocaleString('pt-BR'),occurredOn:day,createdAt:new Date().toISOString(),voided:false})
  await save()
- if(tab==='Faltas'&&$('#afMonth')){$('#afMonth').value=day.slice(0,7);$('#afMonth').oninput()}
+ if(tab==='Faltas'&&$('#afMonth')){$('#afMonth').value=$('#arMonth').value=day.slice(0,7);$('#afMonth').oninput();$('#arMonth').oninput();root._showSection('history')}
  }
 }
 function renderBase(){if(!profile)return;
