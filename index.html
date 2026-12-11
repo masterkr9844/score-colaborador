@@ -21,7 +21,7 @@ body{background:var(--bg)}header{background:#fff;border-bottom:1px solid var(--l
 'use strict';
 const KEY='score-colaborador-demo-v1',defaults=[['Iniciativa',10],['Organização 5S',5],['Treinamento de novatos',5],['Atraso injustificado',-5],['Descumprimento de BPF',-15],['Descumprimento de segurança',-20]],empty=()=>({people:[],logs:[],feedback:[],types:defaults.map(([name,points])=>({name,points}))});
 let selectedProfile='',db=empty(),tab='Dashboard',profile=null,version=0,busy=false; const client=supabase.createClient('https://lzzivhanlesjyjckhspk.supabase.co','sb_publishable_yqMaZr73Cdj69ZqHKIjnhA_yyX9FywH');
-const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),save=async()=>{if(busy)return;busy=true;document.body.inert=true;try{const {data,error}=await client.rpc('score_save',{expected:version,next_data:db});if(error)throw error;version=data}catch(e){alert('Não foi possível salvar: '+e.message);await loadState()}finally{busy=false;document.body.inert=false;render()}},score=id=>100+db.logs.filter(l=>l.id===id&&!l.voided).reduce((n,l)=>n+l.points,0),signed=n=>(n>0?'+':'')+n,activePeople=()=>db.people.filter(p=>!p.inactive),ranking=()=>activePeople().sort((a,b)=>score(b.id)-score(a.id)),opts=()=>activePeople().map(p=>'<option style="color:'+roleColor(p)+';background:#202020" value="'+esc(p.id)+'">'+esc(p.id)+' — '+esc(personLabel(p))+'</option>').join('');
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),save=async()=>{if(busy)return;busy=true;document.body.inert=true;try{refreshAttendance();const {data,error}=await client.rpc('score_save',{expected:version,next_data:db});if(error)throw error;version=data}catch(e){alert('Não foi possível salvar: '+e.message);await loadState()}finally{busy=false;document.body.inert=false;render()}},score=id=>100+db.logs.filter(l=>l.id===id&&!l.voided).reduce((n,l)=>n+l.points,0),signed=n=>(n>0?'+':'')+n,activePeople=()=>db.people.filter(p=>!p.inactive),ranking=()=>activePeople().sort((a,b)=>score(b.id)-score(a.id)),opts=()=>activePeople().map(p=>'<option style="color:'+roleColor(p)+';background:#202020" value="'+esc(p.id)+'">'+esc(p.id)+' — '+esc(personLabel(p))+'</option>').join('');
 function peopleTable(a){return '<div class="scroll"><table><thead><tr><th>Matrícula</th><th>Nome</th><th>Equipe</th><th>Score</th></tr></thead><tbody>'+a.map(p=>'<tr><td>'+esc(p.id)+'</td><td>'+personRoleHtml(p)+'</td><td>'+esc(p.team)+'</td><td class="'+(score(p.id)>=100?'positive':'negative')+'"><b>'+score(p.id)+'</b></td></tr>').join('')+'</tbody></table></div>'+(a.length?'':'<p class="muted">Nenhum colaborador cadastrado.</p>')}
 function mobileNav(tabs){document.querySelectorAll('.mobilebar,.mobilemore').forEach(e=>e.remove());const items=[['Dashboard','Início','M3 10 12 3 21 10V21H3Z'],['Ocorrências','Ocorrências','M12 5V19M5 12H19'],['Feedbacks','Feedback','M3 4H21V17H9L3 21Z'],['Perfil do Colaborador','Perfil','M12 11A4 4 0 1 0 12 3A4 4 0 0 0 12 11M4 21V19A8 8 0 0 1 20 19V21'],['Mais','Mais','M4 6H20M4 12H20M4 18H20']];const bar=document.createElement('div');bar.className='mobilebar';bar.innerHTML=items.map(([t,label,path])=>'<button data-mobile="'+t+'" class="'+(tab===t||(t==='Mais'&&!items.some(x=>x[0]===tab))?'active':'')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>'+label+'</button>').join('');const menu=document.createElement('div');menu.className='mobilemore';menu.hidden=true;menu.innerHTML=tabs.filter(t=>!items.some(x=>x[0]===t)).map(t=>'<button data-go="'+t+'">'+t+'</button>').join('')+'<button data-go="Sair">Sair · '+esc(profile.name)+'</button>';document.body.append(bar,menu);menu.style.display='none';const go=t=>{tab=t;render();window.scrollTo(0,0)};bar.querySelectorAll('button').forEach(b=>b.onclick=()=>{if(b.dataset.mobile==='Mais'){menu.hidden=!menu.hidden;menu.style.display=menu.hidden?'none':'block'}else go(b.dataset.mobile)});menu.querySelectorAll('button').forEach(b=>b.onclick=()=>b.dataset.go==='Sair'?$('#logout').click():go(b.dataset.go))}
 
@@ -66,6 +66,57 @@ function isAbsence(name){
  const n=String(name).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
  return /\b(faltas?|ausencias?|absenteismo)\b/.test(n)&&!/\b(faltas?|ausencias?) (de|do|da|dos|das)\b|atraso|sem faltas?|\bnao faltou/.test(n)
 }
+
+function attendanceSummary(id,month){
+ const entries=db.logs.filter(l=>l.id===id&&!l.voided&&dateKey(l).startsWith(month+'-'))
+ const absences=entries.filter(l=>isAbsence(l.type)||/\batestados?\b/i.test(l.type)&&!/\b(atraso|horas?|parcial)\b/i.test(l.type))
+ const justified=absences.length===1&&/\b(justificadas?|atestados?)\b/i.test(absences[0].type)&&!/\b(injustificadas?|sem atestado|não justificada)\b/i.test(absences[0].type)
+ const points=!absences.length?50:justified?20:0
+ return {points,reason:!absences.length?'Sem faltas':justified?'1 falta justificada':absences.length+' falta(s) sem direito ao bônus',existing:entries.find(l=>l.attendanceBonus===true)}
+}
+function refreshAttendance(){
+ for(const l of db.logs){
+  if(!l.attendanceBonus||l.voided)continue
+  const {points,reason}=attendanceSummary(l.id,dateKey(l).slice(0,7))
+  l.points=points
+  l.reason=reason
+ }
+}
+let attendanceReview=null
+function attendancePanel(){
+ const box=$('#attendanceBody'),admin=profile.role==='admin'
+ const monthNow=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'America/Cuiaba'}).slice(0,7)
+ const picker=$('#attendanceMonth')
+ picker.value=attendanceReview?.month||monthNow()
+ if(attendanceReview){$('#attendanceTeam').value=attendanceReview.team;$('#attendanceBox').open=true;attendanceReview=null}
+ function draw(){
+  const m=picker.value
+  if(!/^\d{4}-\d{2}$/.test(m)||m>monthNow()){box.textContent='Escolha o mês atual ou um mês encerrado.';return}
+  const closed=m<monthNow(),end=new Date(Date.UTC(+m.slice(0,4),+m.slice(5),0)).toISOString().slice(0,10)
+  const rows=activePeople().filter(p=>!$('#attendanceTeam').value||p.team===$('#attendanceTeam').value).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(p=>({p,...attendanceSummary(p.id,m),vac:(db.vacations||[]).some(v=>v.id===p.id&&v.start<=end&&v.end>=m+'-01')}))
+  const allow=admin&&closed
+  box.innerHTML='<p>'+(closed?'Mês encerrado':'Prévia do mês em andamento')+' · '+rows.filter(r=>r.existing).length+' lançamento(s) de bônus</p>'+
+   (allow?'<p>Marque somente quem trabalhou o mês inteiro. Confira admissões e afastamentos antes de aplicar.</p><label><input type="checkbox" style="width:auto" id="attendanceAll"> Selecionar elegíveis sem férias registradas</label>':'')+
+   '<div class="scroll" style="max-height:380px"><table><thead><tr><th>Colaborador</th><th>Faltas</th><th>Bônus</th></tr></thead><tbody>'+rows.map(({p,reason,existing,points,vac},i)=>'<tr><td><label>'+(allow&&!existing&&points?'<input type="checkbox" style="width:auto" data-award="'+i+'"> ':'')+esc(p.name)+' · '+esc(p.id)+'</label>'+(vac?'<small>Férias no período</small>':'')+'</td><td>'+esc(reason)+'</td><td>'+signed(points)+(existing?' · lançado':'')+'</td></tr>').join('')+'</tbody></table></div>'+
+   (allow?'<button type="button" class="primary" id="awardMonth">Aplicar bônus</button>':'')
+  if(!allow)return
+  const choices=[...box.querySelectorAll('[data-award]')]
+  $('#attendanceAll').onchange=e=>choices.forEach(c=>c.checked=e.target.checked&&!rows[c.dataset.award].vac)
+  $('#awardMonth').onclick=()=>{
+   if(busy||profile.role!=='admin'||m>=monthNow()||m!==picker.value)return
+   const picked=choices.filter(c=>c.checked).map(c=>rows[c.dataset.award]).filter(r=>!attendanceSummary(r.p.id,m).existing)
+   if(!picked.length)return alert('Selecione pelo menos um colaborador elegível.')
+   if(!confirm('Confirmar que os '+picked.length+' selecionados trabalharam o mês inteiro e aplicar o bônus de '+m+'?'))return
+   for(const {p,reason,points} of picked)db.logs.push({uid:crypto.randomUUID(),id:p.id,attendanceBonus:true,type:'Bônus de assiduidade',points,reason,teamAtOccurrence:p.team||'',author:profile.name,date:new Date().toLocaleString('pt-BR'),occurredOn:end,createdAt:new Date().toISOString(),voided:false,evidence:null})
+   attendanceReview={month:m,team:$('#attendanceTeam').value}
+   save()
+  }
+ }
+ picker.onchange=draw
+ $('#attendanceTeam').onchange=draw
+ draw()
+}
+
 function absencePage(root){
  const today=new Date().toLocaleDateString('sv-SE')
  const criteria=[{name:'Falta justificada (atestado)',points:-5},{name:'Falta injustificada',points:-20}]
@@ -73,7 +124,8 @@ function absencePage(root){
  const matches=(p,q)=>norm(p.id+' '+p.name).includes(norm(q))
  const logs=()=>db.logs.filter(l=>!l.voided&&isAbsence(l.type))
  root.innerHTML='<h2>Faltas</h2><details class="card noPrint"><summary style="cursor:pointer;font-weight:bold">Registrar falta</summary><form id="absenceForm"><label>Buscar por nome ou RE<input id="afSearch"></label><label>Colaborador<select id="afPerson" required></select></label><label>Data da falta<input id="afDate" type="date" required max="'+today+'" value="'+today+'"></label><label>Tipo e impacto no score<select id="afType" required><option value="">Selecione o tipo</option>'+criteria.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+' · '+(t.points?signed(t.points)+' pontos':'sem desconto')+'</option>').join('')+'</select></label><label>Observação (opcional)<textarea maxlength="2000" id="afNote"></textarea></label><button class="primary">Salvar falta</button></form></details>'+
- '<h3>Histórico de faltas</h3><div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px"><label>Mês<input type="month" id="afMonth" value="'+today.slice(0,7)+'"></label><label>Nome ou RE<input id="afQuery" type="search"></label><label>Equipe<select id="afTeam"><option value="">Todas</option>'+[...new Set([...teamNames(),...logs().map(l=>l.teamAtOccurrence)])].filter(Boolean).map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label></div><div id="afResults"></div>'
+ '<details class="card" id="attendanceBox"><summary style="cursor:pointer;font-weight:bold">Bônus mensal de assiduidade</summary><p>Sem faltas · +50 pontos<br>Uma única falta justificada · +20 pontos<br>Demais casos · 0 pontos</p><p>Os descontos por falta continuam valendo. O administrador aplica o bônus após o encerramento do mês.</p><label>Mês<input type="month" id="attendanceMonth"></label><label>Equipe<select id="attendanceTeam"><option value="">Todas</option>'+teamNames().map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label><div id="attendanceBody"></div></details><h3>Histórico de faltas</h3><div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px"><label>Mês<input type="month" id="afMonth" value="'+today.slice(0,7)+'"></label><label>Nome ou RE<input id="afQuery" type="search"></label><label>Equipe<select id="afTeam"><option value="">Todas</option>'+[...new Set([...teamNames(),...logs().map(l=>l.teamAtOccurrence)])].filter(Boolean).map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label></div><div id="afResults"></div>'
+ attendancePanel()
  const fill=()=>$('#afPerson').innerHTML='<option value="">Selecione o colaborador</option>'+activePeople().filter(p=>matches(p,$('#afSearch').value)).map(p=>'<option value="'+esc(p.id)+'">'+esc(p.id+' — '+p.name+' · '+p.team)+'</option>').join('')
  fill()
  $('#afSearch').oninput=fill
